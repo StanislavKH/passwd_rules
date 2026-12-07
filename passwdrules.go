@@ -1,82 +1,86 @@
-// Package passwdrules validates passwords against the account password policy:
+// Package passwdrules validates passwords against a configurable policy:
 //
-//   - at least one letter (a-z, A-Z; accented letters accepted),
-//   - AND at least one number (0-9) OR one symbol
-//     (~ ! @ # $ % ^ & * ( ) - _ = + [ { ] } \ | ; : ' " , . < > / ?),
-//   - only letters, numbers and the symbols above,
-//   - length between MinLength and MaxLength,
-//   - not (almost) only keyboard runs, repeats or sequences (qwerty, aaaa, 1234),
-//   - not a dictionary word (English, Spanish, French; more via files),
-//   - not the same as, or a trivial variation of, the username.
+//   - at least one letter (Latin by default, see Config.LetterScripts);
+//   - at least one number or symbol (~ ! @ # $ % ^ & * ( ) - _ = + [ { ] } \ | ; : ' " , . < > / ?);
+//   - only letters, numbers and the symbols above;
+//   - not one of the 100,000 most common passwords;
+//   - MinLength (8) to MaxLength (64) characters, optionally at most MaxBytes bytes;
+//   - not mostly keyboard runs, repeats or sequences (qwerty, aaaa, 1234);
+//   - not a dictionary word or a short chain of words;
+//   - not the username or a variation of it.
+//
+// Each result lists the failed rules with messages and a strength estimate.
 package passwdrules
 
 import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
 	"sync/atomic"
+	"unicode"
+	"unicode/utf8"
 )
 
-// Config configures a Validator.
+// Config configures a Validator. Start from DefaultConfig.
 type Config struct {
-	// MinLength is the minimum password length in characters (runes).
-	// 0 disables the check.
+	// MinLength is the minimum length in characters. 0 disables it.
 	MinLength int
 
-	// MaxLength is the maximum password length in characters (runes).
-	// 0 disables the check. Default 64 (NIST SP 800-63B: allow at least 64).
-	// Passwords over MaxLength are not run through the pattern, dictionary
-	// and username rules (they are reported as true), which bounds the cost
-	// of Validate for very long input.
+	// MaxLength is the maximum length in characters. 0 disables it.
+	// Over the limit, the pattern, dictionary and username rules are skipped.
 	MaxLength int
 
-	// MinUsernameLength: usernames shorter than this are only checked for
-	// an exact (normalized) match, not as a substring of the password.
+	// MaxBytes is the maximum length in UTF-8 bytes. 0 disables it.
+	// Set 72 when hashing with bcrypt.
+	MaxBytes int
+
+	// MinUsernameLength: shorter usernames are only checked for an exact match.
 	MinUsernameLength int
 
-	// DictionaryDir is the folder with word lists (*.txt, e.g. en.txt,
-	// es.txt, fr.txt). New loads it once. Empty = no dictionary check
-	// (unless Dictionary is set). Mutually exclusive with Dictionary.
-	// If the folder has no *.txt files or no valid words, a warning is
-	// logged and the dictionary check is skipped.
+	// LetterScripts are the scripts whose letters count as letters.
+	// nil means Latin only. Use unicode.Letter to allow any script.
+	LetterScripts []*unicode.RangeTable
+
+	// DictionaryDir is a folder of *.txt word lists, loaded by New.
+	// If it has no lists, a warning is logged and the dictionary rule is skipped.
 	DictionaryDir string
 
-	// DictOptions and LoadOptions apply when loading DictionaryDir.
-	// Zero values mean defaults (see DictOptions, LoadOptions).
+	// BlocklistDir is a folder of *.txt files with more passwords to reject,
+	// one per line, added to the built-in list of common passwords.
+	BlocklistDir string
+
+	// DictOptions and LoadOptions apply to DictionaryDir.
 	DictOptions DictOptions
 	LoadOptions LoadOptions
 
-	// Dictionary is a ready Dictionary, used instead of DictionaryDir.
-	// nil with empty DictionaryDir means NoopDictionary.
+	// Dictionary is used instead of DictionaryDir.
 	Dictionary Dictionary
 
-	// Logger receives warnings (e.g. empty DictionaryDir). nil = slog.Default().
-	Logger *slog.Logger
+	// Messages overrides messages by key; missing keys fall back to English.
+	Messages Messages
 
-	// DisabledRules lists rules to turn off, by name: RuleMinLength,
-	// RuleMaxLength, RuleLetters, RuleNumbersOrSymbols, RuleAllowedChars,
-	// RulePattern, RuleDictionary, RuleUsername. Empty = all rules enabled.
-	//
-	// A disabled rule is not evaluated, is reported as true in Status.Rules
-	// and never appears in Status.Failed. With RuleDictionary disabled,
-	// DictionaryDir is not loaded.
+	// DisabledRules lists rules to skip. Disabled rules report true.
 	DisabledRules []string
+
+	// Logger receives warnings. nil means slog.Default().
+	Logger *slog.Logger
 }
 
-// disableableRules are the rule names accepted in Config.DisabledRules.
-// NumbersRule and SymbolsRule are informational and always reported.
+// disableableRules are the rules accepted in Config.DisabledRules.
 var disableableRules = map[string]bool{
 	RuleMinLength:        true,
 	RuleMaxLength:        true,
-	RulePattern:          true,
 	RuleLetters:          true,
 	RuleNumbersOrSymbols: true,
 	RuleAllowedChars:     true,
+	RuleCommonPassword:   true,
+	RulePattern:          true,
 	RuleDictionary:       true,
 	RuleUsername:         true,
 }
 
-// DefaultConfig returns the default policy configuration (no dictionary).
+// DefaultConfig returns the default configuration, without a dictionary.
 func DefaultConfig() Config {
 	return Config{
 		MinLength:         8,
@@ -86,16 +90,15 @@ func DefaultConfig() Config {
 	}
 }
 
-// Validator validates passwords against a Config. Safe for concurrent use.
+// Validator validates passwords. It is safe for concurrent use.
 type Validator struct {
-	cfg      Config
-	disabled map[string]bool
+	cfg       Config
+	disabled  map[string]bool
+	messages  Messages
+	blocklist *blocklist
 }
 
-// New returns a Validator for cfg. When cfg.DictionaryDir is set, the word
-// lists are loaded here. A missing folder is an error; a folder without
-// *.txt files or without valid words is logged as a warning and the
-// dictionary check is skipped.
+// New returns a Validator for cfg and loads cfg.DictionaryDir.
 func New(cfg Config) (*Validator, error) {
 	logger := cfg.Logger
 	if logger == nil {
@@ -104,11 +107,23 @@ func New(cfg Config) (*Validator, error) {
 	if cfg.MinLength > 0 && cfg.MaxLength > 0 && cfg.MinLength > cfg.MaxLength {
 		return nil, fmt.Errorf("passwdrules: MinLength %d > MaxLength %d", cfg.MinLength, cfg.MaxLength)
 	}
+	if cfg.MinLength > 0 && cfg.MaxBytes > 0 && cfg.MinLength > cfg.MaxBytes {
+		return nil, fmt.Errorf("passwdrules: MinLength %d > MaxBytes %d", cfg.MinLength, cfg.MaxBytes)
+	}
+
+	if cfg.LetterScripts == nil {
+		cfg.LetterScripts = defaultLetterScripts
+	}
+	for _, t := range cfg.LetterScripts {
+		if t == nil {
+			return nil, errors.New("passwdrules: nil table in LetterScripts")
+		}
+	}
 
 	disabled := make(map[string]bool, len(cfg.DisabledRules))
 	for _, name := range cfg.DisabledRules {
 		if !disableableRules[name] {
-			return nil, fmt.Errorf("passwdrules: rule %q cannot be disabled (unknown or informational)", name)
+			return nil, fmt.Errorf("passwdrules: rule %q cannot be disabled", name)
 		}
 		disabled[name] = true
 	}
@@ -117,7 +132,7 @@ func New(cfg Config) (*Validator, error) {
 	case cfg.DictionaryDir != "" && cfg.Dictionary != nil:
 		return nil, errors.New("passwdrules: set DictionaryDir or Dictionary, not both")
 	case disabled[RuleDictionary]:
-		cfg.Dictionary = NoopDictionary{} // rule off: do not load DictionaryDir
+		cfg.Dictionary = NoopDictionary{}
 	case cfg.DictionaryDir != "":
 		d, err := LoadDictionaries(cfg.DictionaryDir, cfg.DictOptions, cfg.LoadOptions)
 		switch {
@@ -135,25 +150,37 @@ func New(cfg Config) (*Validator, error) {
 	case cfg.Dictionary == nil:
 		cfg.Dictionary = NoopDictionary{}
 	}
-	return &Validator{cfg: cfg, disabled: disabled}, nil
+
+	var bl *blocklist
+	if !disabled[RuleCommonPassword] {
+		var err error
+		if bl, err = newBlocklist(cfg.BlocklistDir); err != nil {
+			return nil, fmt.Errorf("passwdrules: %w", err)
+		}
+	}
+
+	msgs, err := buildMessages(cfg.Messages, cfg)
+	if err != nil {
+		return nil, err
+	}
+	return &Validator{cfg: cfg, disabled: disabled, messages: msgs, blocklist: bl}, nil
 }
 
-// defaultValidator is used by package-level Validate.
-var defaultValidator atomic.Pointer[Validator]
+var (
+	defaultValidator atomic.Pointer[Validator]
+	defaultOnce      sync.Once
+)
 
-func init() {
-	v, _ := New(DefaultConfig()) // cannot fail: no dictionary
-	defaultValidator.Store(v)
+func getDefault() *Validator {
+	defaultOnce.Do(func() {
+		v, _ := New(DefaultConfig())
+		defaultValidator.CompareAndSwap(nil, v)
+	})
+	return defaultValidator.Load()
 }
 
-// Init builds a Validator from cfg and makes it the one used by
-// package-level Validate. Call once at startup:
-//
-//	cfg := passwdrules.DefaultConfig()
-//	cfg.DictionaryDir = "/path/to/dictionaries"
-//	if err := passwdrules.Init(cfg); err != nil { ... }
-//
-// On error the current default is kept. Safe for concurrent use.
+// Init replaces the Validator used by the package-level Validate.
+// On error the previous one is kept.
 func Init(cfg Config) error {
 	v, err := New(cfg)
 	if err != nil {
@@ -163,24 +190,22 @@ func Init(cfg Config) error {
 	return nil
 }
 
-// Validate validates password for username with the default Validator:
-// DefaultConfig without dictionary until Init is called.
+// Validate validates with the Validator set by Init (DefaultConfig until then).
 func Validate(username, password string) Status {
-	return defaultValidator.Load().Validate(username, password)
+	return getDefault().Validate(username, password)
 }
 
-// Validate checks password for the given username and returns the status
-// of every rule.
+// Validate checks password against every rule.
 func (v *Validator) Validate(username, password string) Status {
-	c := classify(password)
-	n := runeLen(password)
-	tooLong := v.cfg.MaxLength > 0 && n > v.cfg.MaxLength && !v.disabled[RuleMaxLength]
+	c := classify(password, v.cfg.LetterScripts)
+	n := utf8.RuneCountInString(password)
+	tooManyChars := !v.disabled[RuleMaxLength] && v.cfg.MaxLength > 0 && n > v.cfg.MaxLength
+	tooManyBytes := !v.disabled[RuleMaxLength] && v.cfg.MaxBytes > 0 && len(password) > v.cfg.MaxBytes
+	tooLong := tooManyChars || tooManyBytes
 
-	// check evaluates fn only when the rule is enabled; disabled rules pass.
 	check := func(name string, fn func() bool) bool {
 		return v.disabled[name] || fn()
 	}
-	// costly rules are skipped (reported as true) for passwords over MaxLength.
 	costly := func(name string, fn func() bool) bool {
 		return tooLong || check(name, fn)
 	}
@@ -193,6 +218,7 @@ func (v *Validator) Validate(username, password string) Status {
 		SymbolsRule:          c.symbols,
 		NumbersOrSymbolsRule: check(RuleNumbersOrSymbols, func() bool { return c.numbers || c.symbols }),
 		AllowedCharsRule:     check(RuleAllowedChars, func() bool { return c.allAllowed }),
+		CommonPasswordRule:   costly(RuleCommonPassword, func() bool { return !v.blocklist.isCommon(password) }),
 		PatternRule:          costly(RulePattern, func() bool { return !isPatternPassword(password) }),
 		DictionaryRule: costly(RuleDictionary, func() bool {
 			_, found := v.cfg.Dictionary.Match(password)
@@ -212,15 +238,31 @@ func (v *Validator) Validate(username, password string) Status {
 		{RuleLetters, r.LettersRule},
 		{RuleNumbersOrSymbols, r.NumbersOrSymbolsRule},
 		{RuleAllowedChars, r.AllowedCharsRule},
+		{RuleCommonPassword, r.CommonPasswordRule},
 		{RulePattern, r.PatternRule},
 		{RuleDictionary, r.DictionaryRule},
 		{RuleUsername, r.UsernameRule},
 	}
-	failed := []string{}
+	failed := []Failure{}
 	for _, rr := range required {
-		if !rr.ok {
-			failed = append(failed, rr.name)
+		if rr.ok {
+			continue
 		}
+		key := rr.name
+		if rr.name == RuleMaxLength && !tooManyChars {
+			key = MsgMaxBytes
+		}
+		failed = append(failed, Failure{Rule: rr.name, Message: v.messages[key]})
 	}
-	return Status{Valid: len(failed) == 0, Rules: r, Failed: failed}
+
+	maxScore := len(strengthLabels) - 1
+	if !r.PatternRule || !r.DictionaryRule || !r.UsernameRule {
+		maxScore = 1
+	}
+	if !r.CommonPasswordRule {
+		maxScore = 0
+	}
+	strength := newStrength(estimateStrength(password, v.cfg.Dictionary, tooLong), maxScore)
+
+	return Status{Valid: len(failed) == 0, Rules: r, Failed: failed, Strength: strength}
 }

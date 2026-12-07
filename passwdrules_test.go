@@ -5,83 +5,92 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"unicode"
+	"unicode/utf8"
 )
+
+// wantStatus is Status with failed rule names only.
+type wantStatus struct {
+	Valid  bool
+	Rules  Rules
+	Failed []string
+}
 
 func TestValidate_CharRules(t *testing.T) {
 	tests := []struct {
 		name     string
 		password string
-		want     Status
+		want     wantStatus
 	}{
 		{
 			name:     "letters and numbers",
 			password: "Horse7battery",
-			want: Status{
+			want: wantStatus{
 				Valid:  true,
-				Rules:  Rules{MinLengthRule: true, MaxLengthRule: true, PatternRule: true, LettersRule: true, NumbersRule: true, NumbersOrSymbolsRule: true, AllowedCharsRule: true, DictionaryRule: true, UsernameRule: true},
+				Rules:  Rules{MinLengthRule: true, MaxLengthRule: true, PatternRule: true, LettersRule: true, NumbersRule: true, NumbersOrSymbolsRule: true, AllowedCharsRule: true, CommonPasswordRule: true, DictionaryRule: true, UsernameRule: true},
 				Failed: []string{},
 			},
 		},
 		{
 			name:     "letters and symbols",
 			password: "Horse#battery",
-			want: Status{
+			want: wantStatus{
 				Valid:  true,
-				Rules:  Rules{MinLengthRule: true, MaxLengthRule: true, PatternRule: true, LettersRule: true, SymbolsRule: true, NumbersOrSymbolsRule: true, AllowedCharsRule: true, DictionaryRule: true, UsernameRule: true},
+				Rules:  Rules{MinLengthRule: true, MaxLengthRule: true, PatternRule: true, LettersRule: true, SymbolsRule: true, NumbersOrSymbolsRule: true, AllowedCharsRule: true, CommonPasswordRule: true, DictionaryRule: true, UsernameRule: true},
 				Failed: []string{},
 			},
 		},
 		{
 			name:     "letters only",
 			password: "Horsebattery",
-			want: Status{
+			want: wantStatus{
 				Valid:  false,
-				Rules:  Rules{MinLengthRule: true, MaxLengthRule: true, PatternRule: true, LettersRule: true, AllowedCharsRule: true, DictionaryRule: true, UsernameRule: true},
+				Rules:  Rules{MinLengthRule: true, MaxLengthRule: true, PatternRule: true, LettersRule: true, AllowedCharsRule: true, CommonPasswordRule: true, DictionaryRule: true, UsernameRule: true},
 				Failed: []string{RuleNumbersOrSymbols},
 			},
 		},
 		{
 			name:     "no letters",
 			password: "12345678!",
-			want: Status{
+			want: wantStatus{
 				Valid:  false,
 				Rules:  Rules{MinLengthRule: true, MaxLengthRule: true, NumbersRule: true, SymbolsRule: true, NumbersOrSymbolsRule: true, AllowedCharsRule: true, DictionaryRule: true, UsernameRule: true},
-				Failed: []string{RuleLetters, RulePattern},
+				Failed: []string{RuleLetters, RuleCommonPassword, RulePattern},
 			},
 		},
 		{
 			name:     "too short",
 			password: "Ab1!",
-			want: Status{
+			want: wantStatus{
 				Valid:  false,
-				Rules:  Rules{MaxLengthRule: true, PatternRule: true, LettersRule: true, NumbersRule: true, SymbolsRule: true, NumbersOrSymbolsRule: true, AllowedCharsRule: true, DictionaryRule: true, UsernameRule: true},
+				Rules:  Rules{MaxLengthRule: true, PatternRule: true, LettersRule: true, NumbersRule: true, SymbolsRule: true, NumbersOrSymbolsRule: true, AllowedCharsRule: true, CommonPasswordRule: true, DictionaryRule: true, UsernameRule: true},
 				Failed: []string{RuleMinLength},
 			},
 		},
 		{
 			name:     "space not allowed",
 			password: "Horse 7battery",
-			want: Status{
+			want: wantStatus{
 				Valid:  false,
-				Rules:  Rules{MinLengthRule: true, MaxLengthRule: true, PatternRule: true, LettersRule: true, NumbersRule: true, NumbersOrSymbolsRule: true, DictionaryRule: true, UsernameRule: true},
+				Rules:  Rules{MinLengthRule: true, MaxLengthRule: true, PatternRule: true, LettersRule: true, NumbersRule: true, NumbersOrSymbolsRule: true, CommonPasswordRule: true, DictionaryRule: true, UsernameRule: true},
 				Failed: []string{RuleAllowedChars},
 			},
 		},
 		{
 			name:     "backtick not allowed",
 			password: "Horse7`battery",
-			want: Status{
+			want: wantStatus{
 				Valid:  false,
-				Rules:  Rules{MinLengthRule: true, MaxLengthRule: true, PatternRule: true, LettersRule: true, NumbersRule: true, NumbersOrSymbolsRule: true, DictionaryRule: true, UsernameRule: true},
+				Rules:  Rules{MinLengthRule: true, MaxLengthRule: true, PatternRule: true, LettersRule: true, NumbersRule: true, NumbersOrSymbolsRule: true, CommonPasswordRule: true, DictionaryRule: true, UsernameRule: true},
 				Failed: []string{RuleAllowedChars},
 			},
 		},
 		{
 			name:     "accented letters count",
 			password: "Cañón#çœur",
-			want: Status{
+			want: wantStatus{
 				Valid:  true,
-				Rules:  Rules{MinLengthRule: true, MaxLengthRule: true, PatternRule: true, LettersRule: true, SymbolsRule: true, NumbersOrSymbolsRule: true, AllowedCharsRule: true, DictionaryRule: true, UsernameRule: true},
+				Rules:  Rules{MinLengthRule: true, MaxLengthRule: true, PatternRule: true, LettersRule: true, SymbolsRule: true, NumbersOrSymbolsRule: true, AllowedCharsRule: true, CommonPasswordRule: true, DictionaryRule: true, UsernameRule: true},
 				Failed: []string{},
 			},
 		},
@@ -89,7 +98,12 @@ func TestValidate_CharRules(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			got := Validate("someuser", tt.password)
-			if !reflect.DeepEqual(got, tt.want) {
+			for _, f := range got.Failed {
+				if f.Message == "" {
+					t.Errorf("empty message for %s", f.Rule)
+				}
+			}
+			if got := (wantStatus{got.Valid, got.Rules, got.FailedRules()}); !reflect.DeepEqual(got, tt.want) {
 				t.Errorf("Validate(%q)\n got: %+v\nwant: %+v", tt.password, got, tt.want)
 			}
 		})
@@ -153,14 +167,14 @@ func TestValidate_EmptyUsername(t *testing.T) {
 type fakeDict struct{ word string }
 
 func (f fakeDict) Match(pw string) (string, bool) {
-	if Normalize(pw) == f.word {
+	if normalize(pw) == f.word {
 		return f.word, true
 	}
 	return "", false
 }
 
 func TestValidate_Dictionary(t *testing.T) {
-	v, err := New(Config{MinLength: 8, MinUsernameLength: 3, Dictionary: fakeDict{word: "corazon1"}})
+	v, err := New(Config{MinLength: 8, MinUsernameLength: 3, Dictionary: fakeDict{word: "corazon1"}, DisabledRules: []string{RuleCommonPassword}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -168,8 +182,8 @@ func TestValidate_Dictionary(t *testing.T) {
 	if s.Rules.DictionaryRule || s.Valid {
 		t.Errorf("expected dictionary failure: %+v", s)
 	}
-	if !reflect.DeepEqual(s.Failed, []string{RuleDictionary}) {
-		t.Errorf("Failed = %v", s.Failed)
+	if !reflect.DeepEqual(s.FailedRules(), []string{RuleDictionary}) {
+		t.Errorf("Failed = %v", s.FailedRules())
 	}
 }
 
@@ -182,10 +196,10 @@ func TestStatus_JSON(t *testing.T) {
 	if err := json.Unmarshal(b, &m); err != nil {
 		t.Fatal(err)
 	}
-	if len(m) != 3 {
-		t.Errorf("top-level keys = %d, want 3 (valid, rules, failed): %s", len(m), b)
+	if len(m) != 4 {
+		t.Errorf("top-level keys = %d, want 4 (valid, rules, failed, strength): %s", len(m), b)
 	}
-	for _, k := range []string{"valid", "rules", "failed"} {
+	for _, k := range []string{"valid", "rules", "failed", "strength"} {
 		if _, ok := m[k]; !ok {
 			t.Errorf("missing json key %q in %s", k, b)
 		}
@@ -199,6 +213,15 @@ func TestStatus_JSON(t *testing.T) {
 		if _, ok := rules[k]; !ok {
 			t.Errorf("missing rules key %q in %s", k, m["rules"])
 		}
+	}
+
+	// failed items: {"rule": ..., "message": ...}
+	var failed []map[string]string
+	if err := json.Unmarshal(m["failed"], &failed); err != nil {
+		t.Fatal(err)
+	}
+	if len(failed) != 1 || failed[0]["rule"] != RuleNumbersOrSymbols || failed[0]["message"] == "" || len(failed[0]) != 2 {
+		t.Errorf("failed = %s", m["failed"])
 	}
 
 	// failed is [] (not null) for a valid password.
@@ -222,8 +245,8 @@ func TestNormalize(t *testing.T) {
 		"ÉLÈVE":  "eleve",
 	}
 	for in, want := range tests {
-		if got := Normalize(in); got != want {
-			t.Errorf("Normalize(%q) = %q, want %q", in, got, want)
+		if got := normalize(in); got != want {
+			t.Errorf("normalize(%q) = %q, want %q", in, got, want)
 		}
 	}
 }
@@ -233,7 +256,7 @@ func TestValidate_MinLengthDisabled(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s := v.Validate("user", "a1"); !s.Rules.MinLengthRule || !s.Valid {
+	if s := v.Validate("user", "q7"); !s.Rules.MinLengthRule || !s.Valid {
 		t.Errorf("MinLength 0 must disable the check: %+v", s)
 	}
 }
@@ -243,11 +266,11 @@ type countingDict struct{ calls *int }
 func (d countingDict) Match(string) (string, bool) { *d.calls++; return "x", true }
 
 func TestDisabledRules(t *testing.T) {
-	// RuleMaxLength is covered by TestMaxLength (it changes which rules run).
-	all := []string{RuleMinLength, RuleLetters, RuleNumbersOrSymbols, RuleAllowedChars, RulePattern, RuleDictionary, RuleUsername}
+	// RuleMaxLength is covered by TestMaxLength.
+	all := []string{RuleMinLength, RuleLetters, RuleNumbersOrSymbols, RuleAllowedChars, RuleCommonPassword, RulePattern, RuleDictionary, RuleUsername}
 	const user = "fred"
-	// Together these fail every rule in all when all are enabled.
-	passwords := []string{"fred é", " ", "aaaa"}
+	// Together these fail every rule in all.
+	passwords := []string{"fred é", " ", "aaaa", "monkey"}
 
 	newV := func(t *testing.T, calls *int, disabled ...string) *Validator {
 		t.Helper()
@@ -271,7 +294,7 @@ func TestDisabledRules(t *testing.T) {
 	base := map[string][]string{}
 	seen := map[string]bool{}
 	for _, pw := range passwords {
-		base[pw] = newV(t, &calls).Validate(user, pw).Failed
+		base[pw] = newV(t, &calls).Validate(user, pw).FailedRules()
 		for _, n := range base[pw] {
 			seen[n] = true
 		}
@@ -287,7 +310,7 @@ func TestDisabledRules(t *testing.T) {
 			calls := 0
 			v := newV(t, &calls, name)
 			for _, pw := range passwords {
-				if got, want := v.Validate(user, pw).Failed, without(base[pw], name); !reflect.DeepEqual(got, want) {
+				if got, want := v.Validate(user, pw).FailedRules(), without(base[pw], name); !reflect.DeepEqual(got, want) {
 					t.Errorf("%q: Failed = %v, want %v", pw, got, want)
 				}
 			}
@@ -297,7 +320,7 @@ func TestDisabledRules(t *testing.T) {
 		})
 	}
 
-	// All disabled: always valid; informational rules still reported.
+	// All disabled: always valid, informational rules still reported.
 	v := newV(t, &calls, append(all, RuleMaxLength)...)
 	s := v.Validate(user, "!")
 	if !s.Valid || len(s.Failed) != 0 || !s.Rules.SymbolsRule || s.Rules.NumbersRule {
@@ -322,16 +345,16 @@ func TestMaxLength(t *testing.T) {
 	}
 
 	const user = "aaaa"
-	long := strings.Repeat("a", 20) + "1!" // 22 chars: pattern, dictionary, username would fail
+	long := strings.Repeat("a", 20) + "1!" // 22 chars
 	s := v.Validate(user, long)
-	if s.Rules.MaxLengthRule || !reflect.DeepEqual(s.Failed, []string{RuleMaxLength}) {
+	if s.Rules.MaxLengthRule || !reflect.DeepEqual(s.FailedRules(), []string{RuleMaxLength}) {
 		t.Errorf("too long: %+v", s)
 	}
 	if calls != 0 {
 		t.Errorf("costly rules must be skipped over MaxLength, dictionary called %d times", calls)
 	}
 
-	// Exactly MaxLength: costly rules run.
+	// At MaxLength the costly rules run.
 	s = v.Validate("user", "Gq7#Lm2!pQx9zR4w")
 	if !s.Rules.MaxLengthRule || calls != 1 {
 		t.Errorf("at MaxLength: %+v calls=%d", s, calls)
@@ -342,7 +365,7 @@ func TestMaxLength(t *testing.T) {
 		t.Error("16 runes must pass MaxLength 16")
 	}
 
-	// Disabled: long passwords go through all rules.
+	// Disabled: long passwords run all rules.
 	cfg.DisabledRules = []string{RuleMaxLength}
 	v, err = New(cfg)
 	if err != nil {
@@ -350,8 +373,8 @@ func TestMaxLength(t *testing.T) {
 	}
 	s = v.Validate(user, long)
 	want := []string{RulePattern, RuleDictionary, RuleUsername}
-	if !s.Rules.MaxLengthRule || !reflect.DeepEqual(s.Failed, want) {
-		t.Errorf("max length disabled: Failed = %v, want %v", s.Failed, want)
+	if !s.Rules.MaxLengthRule || !reflect.DeepEqual(s.FailedRules(), want) {
+		t.Errorf("max length disabled: Failed = %v, want %v", s.FailedRules(), want)
 	}
 
 	// MaxLength 0: no limit.
@@ -363,5 +386,96 @@ func TestMaxLength(t *testing.T) {
 	// MinLength > MaxLength is a config error.
 	if _, err := New(Config{MinLength: 20, MaxLength: 10}); err == nil {
 		t.Error("expected error for MinLength > MaxLength")
+	}
+}
+
+func TestMaxBytes(t *testing.T) {
+	v, err := New(Config{MinLength: 8, MaxLength: 100, MaxBytes: 72})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		pw   string
+		pass bool
+	}{
+		{strings.Repeat("Gq7#", 18), true},        // 72 chars, 72 bytes
+		{strings.Repeat("Gq7#", 18) + "x", false}, // 73 bytes
+		{"Gq7#" + strings.Repeat("é", 34), true},  // 38 chars, 72 bytes
+		{"Gq7#" + strings.Repeat("é", 35), false}, // 39 chars, 74 bytes
+		{"Gq7#" + strings.Repeat("ж", 40), false}, // Cyrillic: 44 chars, 84 bytes
+	}
+	for _, tt := range tests {
+		s := v.Validate("user", tt.pw)
+		if s.Rules.MaxLengthRule != tt.pass {
+			t.Errorf("%d chars / %d bytes: max_length_rule = %v, want %v",
+				utf8.RuneCountInString(tt.pw), len(tt.pw), s.Rules.MaxLengthRule, tt.pass)
+		}
+	}
+
+	// Default: no byte limit.
+	if DefaultConfig().MaxBytes != 0 {
+		t.Error("MaxBytes must be 0 by default")
+	}
+	v, _ = New(DefaultConfig())
+	if !v.Validate("user", "Gq7#"+strings.Repeat("ж", 40)).Rules.MaxLengthRule {
+		t.Error("default config must not limit bytes")
+	}
+
+	// MinLength > MaxBytes is a config error.
+	if _, err := New(Config{MinLength: 80, MaxBytes: 72}); err == nil {
+		t.Error("expected error for MinLength > MaxBytes")
+	}
+}
+
+func TestLetterScripts(t *testing.T) {
+	latin, err := New(Config{MinLength: 8})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cyr, err := New(Config{MinLength: 8, LetterScripts: []*unicode.RangeTable{unicode.Latin, unicode.Cyrillic}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	anyScript, err := New(Config{MinLength: 8, LetterScripts: []*unicode.RangeTable{unicode.Letter}})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tests := []struct {
+		pw                 string
+		latin, cyr, anyScr bool // allowed_chars_rule && letters_rule
+	}{
+		{"Horse7battery", true, true, true},
+		{"Cañón#çœur7", true, true, true},  // accented Latin
+		{"Straße#Łódź1", true, true, true}, // ß, Ł, ó, ź
+		{"été#Gq7x", true, true, true},   // combining accents (NFD)
+		{"пароль#Gq7x", false, true, true}, // Cyrillic
+		{"Gq7#їжак", false, true, true},    // Ukrainian
+		{"κωδικός#7x", false, false, true}, // Greek
+		{"密码密码#7xGq", false, false, true},  // CJK
+	}
+	check := func(v *Validator, pw string) bool {
+		s := v.Validate("user", pw)
+		return s.Rules.AllowedCharsRule && s.Rules.LettersRule
+	}
+	for _, tt := range tests {
+		if got := check(latin, tt.pw); got != tt.latin {
+			t.Errorf("Latin %q = %v, want %v", tt.pw, got, tt.latin)
+		}
+		if got := check(cyr, tt.pw); got != tt.cyr {
+			t.Errorf("Latin+Cyrillic %q = %v, want %v", tt.pw, got, tt.cyr)
+		}
+		if got := check(anyScript, tt.pw); got != tt.anyScr {
+			t.Errorf("any script %q = %v, want %v", tt.pw, got, tt.anyScr)
+		}
+	}
+
+	// Non-Latin letters only.
+	if s := latin.Validate("user", "пароль123!"); s.Rules.LettersRule || s.Rules.AllowedCharsRule {
+		t.Errorf("Cyrillic-only must fail letters and allowed chars by default: %+v", s.Rules)
+	}
+
+	if _, err := New(Config{LetterScripts: []*unicode.RangeTable{nil}}); err == nil {
+		t.Error("expected error for nil table in LetterScripts")
 	}
 }

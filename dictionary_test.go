@@ -125,7 +125,7 @@ func TestWordDictionary_LoadOptions(t *testing.T) {
 		t.Errorf("MinCount=50: Len = %d", d.Len())
 	}
 
-	// "'s" -> "s" (too short) and "x" are skipped; "don't" -> "dont".
+	// "'s" and "x" are too short; "don't" becomes "dont".
 	d = testDict(t)
 	if _, ok := d.words["dont"]; !ok {
 		t.Error("don't not stored as dont")
@@ -325,8 +325,7 @@ func TestInit_Concurrent(t *testing.T) {
 	wg.Wait()
 }
 
-// TestRealDictionaries loads real word lists from $PASSWDRULES_DICT_DIR
-// (e.g. PASSWDRULES_DICT_DIR=~/dictionaries go test ./...). Skipped if unset.
+// TestRealDictionaries uses the word lists in $PASSWDRULES_DICT_DIR, if set.
 func TestRealDictionaries(t *testing.T) {
 	dir := os.Getenv("PASSWDRULES_DICT_DIR")
 	if dir == "" {
@@ -353,7 +352,7 @@ func TestRealDictionaries(t *testing.T) {
 func TestDisabledDictionary_SkipsLoad(t *testing.T) {
 	var buf bytes.Buffer
 	cfg := DefaultConfig()
-	cfg.DictionaryDir = filepath.Join(t.TempDir(), "missing") // would be an error if loaded
+	cfg.DictionaryDir = filepath.Join(t.TempDir(), "missing")
 	cfg.DisabledRules = []string{RuleDictionary}
 	cfg.Logger = slog.New(slog.NewTextHandler(&buf, nil))
 	v, err := New(cfg)
@@ -365,5 +364,28 @@ func TestDisabledDictionary_SkipsLoad(t *testing.T) {
 	}
 	if !v.Validate("user", "Dragon#2024").Rules.DictionaryRule {
 		t.Error("disabled dictionary rule must pass")
+	}
+}
+
+func TestWordDictionary_Add(t *testing.T) {
+	d := NewWordDictionary(DictOptions{})
+	_ = d.LoadReader(strings.NewReader("password\n"), LoadOptions{})
+	for word, ok := range map[string]bool{"Dragon": true, "Corazón": true, "don't": true, "abc123": false, "x": false, "": false} {
+		if got := d.Add(word); got != ok {
+			t.Errorf("Add(%q) = %v, want %v", word, got, ok)
+		}
+	}
+	if d.words["password"] != 0 || d.words["dragon"] != 1 {
+		t.Errorf("ranks: password=%d dragon=%d", d.words["password"], d.words["dragon"])
+	}
+	if _, ok := d.Match("Corazon#7"); !ok {
+		t.Error("added word must match")
+	}
+}
+
+func TestLoadDictionaries_NotDir(t *testing.T) {
+	dir := writeDict(t, map[string]string{"en.txt": "dragon\n"})
+	if _, err := LoadDictionaries(filepath.Join(dir, "en.txt"), DictOptions{}, LoadOptions{}); err == nil {
+		t.Error("expected error for a file path")
 	}
 }

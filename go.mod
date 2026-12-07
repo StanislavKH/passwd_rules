@@ -1,5 +1,5 @@
 module github.com/StanislavKH/passwdrules
 
-go 1.26.11
+go 1.23.0
 
-require golang.org/x/text v0.44.0
+require golang.org/x/text v0.28.0

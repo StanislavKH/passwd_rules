@@ -2,18 +2,15 @@ package passwdrules
 
 import "unicode/utf8"
 
-// containsUsername reports whether password is the same as, contains, or is
-// a trivial variation of username (case, accents, leet-speak, separators,
-// reversal, one-character edit).
-//
-// Usernames shorter than minLen runes are only checked for an exact
-// (normalized) match, to avoid rejecting passwords on short substrings.
+// containsUsername reports whether password contains username or a variation
+// of it: case, accents, leet, separators, reversal or a one-character edit.
+// Usernames shorter than minLen only match exactly.
 func containsUsername(password, username string, minLen int) bool {
-	u := Normalize(username)
+	u := normalize(username)
 	if u == "" {
 		return false
 	}
-	p := Normalize(password)
+	p := normalize(password)
 
 	pVariants := uniq(p, stripSeparators(p), lettersOnly(p))
 	uVariants := uniq(u, stripSeparators(u))
@@ -40,13 +37,11 @@ func containsUsername(password, username string, minLen int) bool {
 		}
 	}
 
-	// One-character edit of the username (e.g. "frde", "frd", "fred" + typo)
-	// once leet and separators are removed.
-	uCore := lettersOnly(deleet(u))
+	uCore := lettersOnly(deleet(u, false))
 	if utf8.RuneCountInString(uCore) < 4 {
 		return false
 	}
-	for _, pCore := range uniq(lettersOnly(p), lettersOnly(deleet(p))) {
+	for _, pCore := range uniq(lettersOnly(p), lettersOnly(deleet(p, false))) {
 		if osaDistance(pCore, uCore) <= 1 {
 			return true
 		}
@@ -54,7 +49,7 @@ func containsUsername(password, username string, minLen int) bool {
 	return false
 }
 
-// runeMatch reports whether two normalized runes may represent the same letter.
+// runeMatch reports whether a and b may stand for the same letter.
 func runeMatch(a, b rune) bool {
 	if a == b {
 		return true
@@ -69,7 +64,7 @@ func runeMatch(a, b rune) bool {
 	return false
 }
 
-// fuzzyContains reports whether sub occurs in s, matching runes via runeMatch.
+// fuzzyContains reports whether sub occurs in s, comparing with runeMatch.
 func fuzzyContains(s, sub string) bool {
 	sr, ur := []rune(s), []rune(sub)
 	if len(ur) == 0 || len(ur) > len(sr) {
@@ -87,7 +82,7 @@ outer:
 	return false
 }
 
-// fuzzyEqual reports whether a and b are equal, matching runes via runeMatch.
+// fuzzyEqual reports whether a equals b, comparing with runeMatch.
 func fuzzyEqual(a, b string) bool {
 	ar, br := []rune(a), []rune(b)
 	if len(ar) != len(br) || len(ar) == 0 {
@@ -101,8 +96,7 @@ func fuzzyEqual(a, b string) bool {
 	return true
 }
 
-// osaDistance returns the optimal string alignment distance
-// (Levenshtein plus adjacent transposition) between a and b.
+// osaDistance returns the edit distance with adjacent transpositions.
 func osaDistance(a, b string) int {
 	ar, br := []rune(a), []rune(b)
 	n, m := len(ar), len(br)
@@ -138,14 +132,13 @@ func reverse(s string) string {
 }
 
 func uniq(in ...string) []string {
-	seen := make(map[string]struct{}, len(in))
+	seen := make(map[string]bool, len(in))
 	out := make([]string, 0, len(in))
 	for _, s := range in {
-		if _, ok := seen[s]; ok {
-			continue
+		if !seen[s] {
+			seen[s] = true
+			out = append(out, s)
 		}
-		seen[s] = struct{}{}
-		out = append(out, s)
 	}
 	return out
 }

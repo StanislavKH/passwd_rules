@@ -3,6 +3,7 @@ package passwdrules
 import (
 	"strings"
 	"unicode"
+	"unicode/utf8"
 
 	"golang.org/x/text/cases"
 	"golang.org/x/text/runes"
@@ -10,23 +11,18 @@ import (
 	"golang.org/x/text/unicode/norm"
 )
 
-// foldExtra maps Latin letters that NFKD does not decompose into a base
-// letter plus a combining mark (œ, æ, ø, ł, ...).
+// foldExtra folds letters that NFKD does not decompose.
 var foldExtra = map[rune]string{
 	'œ': "oe", 'æ': "ae", 'ø': "o", 'ł': "l", 'đ': "d", 'ð': "d",
 	'þ': "th", 'ħ': "h", 'ı': "i", 'ŧ': "t",
 }
 
-// Normalize returns the canonical comparison form of s:
-//   - Unicode case folding (É→é, ß→ss, İ→i̇),
-//   - NFKD decomposition (fullwidth Ｆ→F, ligature ﬁ→fi, é→e+◌́),
-//   - combining marks removed (á→a, ñ→n, ç→c),
-//   - remaining non-decomposable letters folded (œ→oe, æ→ae, ø→o, ł→l).
-//
-// Both passwords and dictionary words/usernames must go through
-// Normalize before they are compared. Safe for concurrent use.
-func Normalize(s string) string {
-	// Transformers are stateful: build a new chain per call.
+// normalize returns the comparison form of s: case-folded, NFKD, without
+// combining marks, with remaining ligatures folded (Œuf -> oeuf, Ｆ -> f).
+func normalize(s string) string {
+	if isASCII(s) {
+		return strings.ToLower(s)
+	}
 	t := transform.Chain(cases.Fold(), norm.NFKD, runes.Remove(runes.In(unicode.Mn)))
 	out, _, err := transform.String(t, s)
 	if err != nil {
@@ -45,52 +41,46 @@ func Normalize(s string) string {
 	return b.String()
 }
 
-// leetTable maps substitution characters to the letters they commonly
-// stand for. A character may stand for more than one letter.
+func isASCII(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] >= utf8.RuneSelf {
+			return false
+		}
+	}
+	return true
+}
+
+// leetTable maps leet characters to the letters they may stand for.
 var leetTable = map[rune]string{
-	'0': "o",
-	'1': "il",
-	'2': "z",
-	'3': "e",
-	'4': "a",
-	'5': "s",
-	'6': "g",
-	'7': "t",
-	'8': "b",
-	'9': "g",
-	'@': "a",
-	'$': "s",
-	'!': "i",
-	'|': "il",
-	'+': "t",
-	'(': "c",
-	'<': "c",
+	'0': "o", '1': "il", '2': "z", '3': "e", '4': "a",
+	'5': "s", '6': "g", '7': "t", '8': "b", '9': "g",
+	'@': "a", '$': "s", '!': "i", '|': "il", '+': "t",
+	'(': "c", '<': "c",
 }
 
-// candidates returns the set of letters a normalized rune may represent:
-// the rune itself plus any leet-speak meanings.
+// candidates returns r and the letters it may stand for.
 func candidates(r rune) string {
-	if l, ok := leetTable[r]; ok {
-		return string(r) + l
-	}
-	return string(r)
+	return string(r) + leetTable[r]
 }
 
-// isSeparator reports whether r is a non-letter character that has no
-// leet meaning and is therefore treated as a word separator.
-func isSeparator(r rune) bool {
-	if unicode.IsLetter(r) {
-		return false
-	}
-	_, leet := leetTable[r]
-	return !leet
+// deleet replaces leet characters with their first letter, or with "l"
+// for 1 and | when oneAsL is set.
+func deleet(s string, oneAsL bool) string {
+	return strings.Map(func(r rune) rune {
+		if oneAsL && (r == '1' || r == '|') {
+			return 'l'
+		}
+		if l, ok := leetTable[r]; ok {
+			return rune(l[0])
+		}
+		return r
+	}, s)
 }
 
-// stripSeparators removes separator characters (- _ . space ...) but keeps
-// characters that may be leet substitutions.
+// stripSeparators removes non-letters that are not leet characters.
 func stripSeparators(s string) string {
 	return strings.Map(func(r rune) rune {
-		if isSeparator(r) {
+		if _, leet := leetTable[r]; !unicode.IsLetter(r) && !leet {
 			return -1
 		}
 		return r
@@ -105,9 +95,4 @@ func lettersOnly(s string) string {
 		}
 		return -1
 	}, s)
-}
-
-// deleet maps every rune to its first leet meaning (or itself).
-func deleet(s string) string {
-	return deleetWith(s, false)
 }

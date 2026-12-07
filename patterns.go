@@ -1,26 +1,22 @@
 package passwdrules
 
-import "unicode/utf8"
-
-// keyboardRows are keyboard runs checked by the pattern rule (normalized,
-// lower case). Each row is also checked reversed.
+// keyboardRows are keyboard runs, also checked reversed.
 var keyboardRows = []string{
-	// QWERTY (en, es)
+	// QWERTY
 	"`1234567890-=",
 	"~!@#$%^&*()_+",
 	"qwertyuiop[]\\",
 	"asdfghjkl;'",
 	"zxcvbnm,./",
-	// AZERTY (fr)
+	// AZERTY
 	"azertyuiop",
 	"qsdfghjklm",
 	"wxcvbn,;:!",
 	// QWERTZ
 	"qwertzuiop",
 	"yxcvbnm",
-	// Columns: 1qaz 2wsx 3edc ...
+	// columns and interleaved rows
 	"1qaz2wsx3edc4rfv5tgb6yhn7ujm8ik,9ol.0p;/",
-	// Number row and top row interleaved: 1q2w3e..., q1w2e3...
 	"1q2w3e4r5t6y7u8i9o0p",
 	"q1w2e3r4t5y6u7i8o9p0",
 }
@@ -28,36 +24,26 @@ var keyboardRows = []string{
 var keyboardRuns = func() [][]rune {
 	out := make([][]rune, 0, 2*len(keyboardRows))
 	for _, row := range keyboardRows {
-		r := []rune(row)
-		out = append(out, r, []rune(reverse(row)))
+		out = append(out, []rune(row), []rune(reverse(row)))
 	}
 	return out
 }()
 
 const (
-	minPatternRun   = 3 // shortest run counted as a pattern
-	maxRepeatBlock  = 4 // longest repeated block: "abab", "1a2b1a2b"
-	maxUncoveredPat = 2 // chars outside patterns still treated as padding
+	minPatternRun   = 3 // shortest pattern run
+	maxRepeatBlock  = 4 // longest repeated block, e.g. "1a2b"
+	maxUncoveredPat = 2 // characters allowed outside patterns
 )
 
-// isPatternPassword reports whether password is (almost) entirely made of
-// predictable patterns:
-//   - keyboard runs: qwerty, asdf, 1qaz2wsx, 1q2w3e4r, azerty, !@#$
-//     (also reversed),
-//   - repeated characters or blocks: aaaa, 1111, ababab, xk9#xk9#xk9#,
-//   - sequences: abcd, 1234, 9876, zyx.
-//
-// Runs of at least 3 characters are counted; at most two characters may be
-// outside them ("qwerty1!", "Qwerty123!" and "aaaaaaa1" are patterns).
-// A pattern inside an otherwise random password does not count
-// ("Gq7#asdf!Lm" passes).
+// isPatternPassword reports whether the password is keyboard runs, repeats
+// and sequences of 3+ characters, with at most 2 other characters:
+// "Qwerty123!", "aaaaaaa1", "1q2w3e4r". Patterns inside random text do not
+// count: "Gq7#asdf!Lm".
 func isPatternPassword(password string) bool {
-	s := []rune(Normalize(password))
-	n := len(s)
-	covered := make([]bool, n)
-	for i := 0; i < n; i++ {
-		l := max(repeatRun(s, i), sequenceRun(s, i), keyboardRun(s, i))
-		if l >= minPatternRun {
+	s := []rune(normalize(password))
+	covered := make([]bool, len(s))
+	for i := range s {
+		if l := max(repeatRun(s, i), sequenceRun(s, i), keyboardRun(s, i)); l >= minPatternRun {
 			for j := i; j < i+l; j++ {
 				covered[j] = true
 			}
@@ -69,11 +55,10 @@ func isPatternPassword(password string) bool {
 			c++
 		}
 	}
-	return c >= minPatternRun && n-c <= maxUncoveredPat
+	return c >= minPatternRun && len(s)-c <= maxUncoveredPat
 }
 
-// repeatRun returns the length of the repeated-block run starting at i
-// ("aaa", "ababab"), or 0. A block of length k must repeat at least 3 times.
+// repeatRun returns the length of a block repeated 3+ times at s[i], or 0.
 func repeatRun(s []rune, i int) int {
 	best := 0
 	for k := 1; k <= maxRepeatBlock; k++ {
@@ -88,8 +73,8 @@ func repeatRun(s []rune, i int) int {
 	return best
 }
 
-// sequenceRun returns the length of the ascending or descending sequence of
-// letters or digits starting at i ("abc", "4321"), or 0.
+// sequenceRun returns the length of an ascending or descending run of
+// letters or digits at s[i] ("abc", "4321"), or 0.
 func sequenceRun(s []rune, i int) int {
 	if i+1 >= len(s) || !isSeqRune(s[i]) {
 		return 0
@@ -99,17 +84,17 @@ func sequenceRun(s []rune, i int) int {
 		return 0
 	}
 	j := i + 1
-	for j < len(s) && isSeqRune(s[j]) && sameSeqClass(s[i], s[j]) && s[j]-s[j-1] == d {
+	for j < len(s) && isSeqRune(s[j]) && isDigit(s[i]) == isDigit(s[j]) && s[j]-s[j-1] == d {
 		j++
 	}
 	return j - i
 }
 
-func isSeqRune(r rune) bool { return (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') }
+func isSeqRune(r rune) bool { return (r >= 'a' && r <= 'z') || isDigit(r) }
 
-func sameSeqClass(a, b rune) bool { return (a >= '0' && a <= '9') == (b >= '0' && b <= '9') }
+func isDigit(r rune) bool { return r >= '0' && r <= '9' }
 
-// keyboardRun returns the length of the longest keyboard run starting at i.
+// keyboardRun returns the length of the longest keyboard run at s[i].
 func keyboardRun(s []rune, i int) int {
 	best := 0
 	for _, row := range keyboardRuns {
@@ -126,6 +111,3 @@ func keyboardRun(s []rune, i int) int {
 	}
 	return best
 }
-
-// runeLen returns the number of characters in s.
-func runeLen(s string) int { return utf8.RuneCountInString(s) }
