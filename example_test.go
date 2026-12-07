@@ -21,11 +21,13 @@ func ExampleValidate() {
 	//   "valid": false,
 	//   "rules": {
 	//     "min_length_rule": true,
+	//     "max_length_rule": true,
 	//     "letters_rule": true,
 	//     "numbers_rule": true,
 	//     "symbols_rule": true,
 	//     "numbers_or_symbols_rule": true,
 	//     "allowed_chars_rule": true,
+	//     "pattern_rule": true,
 	//     "dictionary_rule": true,
 	//     "username_rule": false
 	//   },
@@ -55,7 +57,7 @@ func ExampleNew() {
 		log.Fatal(err)
 	}
 
-	for _, pw := range []string{"G7#kLm2!pQ", "P@ssw0rd!", "Summer2024!Winter", "Fr3d#2024", "short1"} {
+	for _, pw := range []string{"G7#kLm2!pQ", "P@ssw0rd!", "Summer2024!Winter", "Qwerty123!", "Fr3d#2024", "short1"} {
 		st := v.Validate("fred", pw)
 		fmt.Printf("%-18s valid=%-5v failed=%v\n", pw, st.Valid, st.Failed)
 	}
@@ -63,6 +65,7 @@ func ExampleNew() {
 	// G7#kLm2!pQ         valid=true  failed=[]
 	// P@ssw0rd!          valid=false failed=[dictionary_rule]
 	// Summer2024!Winter  valid=false failed=[dictionary_rule]
+	// Qwerty123!         valid=false failed=[pattern_rule]
 	// Fr3d#2024          valid=false failed=[username_rule]
 	// short1             valid=false failed=[min_length_rule]
 }

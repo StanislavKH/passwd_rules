@@ -3,11 +3,13 @@ package passwdrules
 // Rule names used in Status.Failed.
 const (
 	RuleMinLength        = "min_length_rule"
+	RuleMaxLength        = "max_length_rule"
 	RuleLetters          = "letters_rule"
 	RuleNumbers          = "numbers_rule"
 	RuleSymbols          = "symbols_rule"
 	RuleNumbersOrSymbols = "numbers_or_symbols_rule"
 	RuleAllowedChars     = "allowed_chars_rule"
+	RulePattern          = "pattern_rule"
 	RuleDictionary       = "dictionary_rule"
 	RuleUsername         = "username_rule"
 )
@@ -32,11 +34,13 @@ type Status struct {
 // at least one of them, which is reported by NumbersOrSymbolsRule.
 type Rules struct {
 	MinLengthRule        bool `json:"min_length_rule"`
+	MaxLengthRule        bool `json:"max_length_rule"`
 	LettersRule          bool `json:"letters_rule"`
 	NumbersRule          bool `json:"numbers_rule"`
 	SymbolsRule          bool `json:"symbols_rule"`
 	NumbersOrSymbolsRule bool `json:"numbers_or_symbols_rule"`
 	AllowedCharsRule     bool `json:"allowed_chars_rule"`
+	PatternRule          bool `json:"pattern_rule"`
 	DictionaryRule       bool `json:"dictionary_rule"`
 	UsernameRule         bool `json:"username_rule"`
 }

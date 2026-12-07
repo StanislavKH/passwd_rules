@@ -7,11 +7,13 @@ Go package `passwdrules` — validates passwords against the account password po
 | Rule | Required | Description |
 |---|---|---|
 | `min_length_rule` | yes | min length in characters (default 8, `0` disables) |
+| `max_length_rule` | yes | max length in characters (default 64, `0` disables) |
 | `letters_rule` | yes | at least 1 letter (accented letters accepted) |
 | `numbers_rule` | info | at least 1 number `0-9` |
 | `symbols_rule` | info | at least 1 symbol ``~ ! @ # $ % ^ & * ( ) - _ = + [ { ] } \ | ; : ' " , . < > / ?`` |
 | `numbers_or_symbols_rule` | yes | number OR symbol present |
 | `allowed_chars_rule` | yes | only letters, numbers and the symbols above |
+| `pattern_rule` | yes | not (almost) only keyboard runs, repeats or sequences: `qwerty`, `1q2w3e4r`, `aaaaaaa1`, `abcd1234` |
 | `dictionary_rule` | yes | not a dictionary word or short word chain (en/es/fr + any `*.txt`) |
 | `username_rule` | yes | not the username or a trivial variation of it |
 
@@ -48,6 +50,7 @@ st = passwdrules.Validate(username, password)
 | Field | Default | Description |
 |---|---|---|
 | `MinLength` | 8 | `0` disables |
+| `MaxLength` | 64 | `0` disables; must be ≥ `MinLength` |
 | `MinUsernameLength` | 3 | shorter usernames: exact match only |
 | `DictionaryDir` | `""` | folder with `*.txt` word lists; empty = no dictionary check |
 | `DictOptions` | `MinWordLen 3`, `MaxConcatWords 3` | matching options |
@@ -71,7 +74,7 @@ cfg := passwdrules.DefaultConfig()
 cfg.DisabledRules = []string{passwdrules.RuleDictionary, passwdrules.RuleUsername}
 ```
 
-Can be disabled: `min_length_rule`, `letters_rule`, `numbers_or_symbols_rule`, `allowed_chars_rule`, `dictionary_rule`, `username_rule`. `numbers_rule` / `symbols_rule` are informational and always reported; any other name makes `New` / `Init` return an error.
+Can be disabled: `min_length_rule`, `max_length_rule`, `letters_rule`, `numbers_or_symbols_rule`, `allowed_chars_rule`, `pattern_rule`, `dictionary_rule`, `username_rule`. `numbers_rule` / `symbols_rule` are informational and always reported; any other name makes `New` / `Init` return an error.
 
 A disabled rule is not evaluated, is reported as `true` in `rules` and never appears in `failed`. With `dictionary_rule` disabled, `DictionaryDir` is not loaded.
 
@@ -84,11 +87,13 @@ JSON:
   "valid": false,
   "rules": {
     "min_length_rule": true,
+    "max_length_rule": true,
     "letters_rule": true,
     "numbers_rule": true,
     "symbols_rule": true,
     "numbers_or_symbols_rule": true,
     "allowed_chars_rule": true,
+    "pattern_rule": true,
     "dictionary_rule": true,
     "username_rule": false
   },
@@ -97,6 +102,20 @@ JSON:
 ```
 
 `failed` is `[]` when valid. In Go: `st.Valid`, `st.Rules.UsernameRule`, `st.Failed`.
+
+## Pattern rule
+
+Fails when the password is made (almost) entirely of predictable runs of 3+ characters, with at most 2 characters outside them:
+
+- keyboard runs, also reversed: `qwerty`, `asdf`, `zxcvbnm`, `1qaz2wsx`, `1q2w3e4r`, `!@#$`, AZERTY `azerty` / `qsdf`, QWERTZ `qwertz`
+- repeats of a character or a block of up to 4: `aaaa`, `1111`, `ababab`, `xk9#xk9#xk9#`
+- sequences of letters or digits: `abcd`, `1234`, `9876`, `zyx`
+
+A pattern inside an otherwise random password does not count: `Gq7#asdf!Lm` passes. Random passwords are almost never rejected (≈0.006% at 8 characters, 0 at 10+).
+
+## Max length
+
+Default 64 characters (NIST SP 800-63B: allow at least 64). Passwords over `MaxLength` fail `max_length_rule` and skip the pattern, dictionary and username rules (reported as `true`), so very long input cannot make `Validate` slow.
 
 ## Username rule
 

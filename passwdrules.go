@@ -4,6 +4,8 @@
 //   - AND at least one number (0-9) OR one symbol
 //     (~ ! @ # $ % ^ & * ( ) - _ = + [ { ] } \ | ; : ' " , . < > / ?),
 //   - only letters, numbers and the symbols above,
+//   - length between MinLength and MaxLength,
+//   - not (almost) only keyboard runs, repeats or sequences (qwerty, aaaa, 1234),
 //   - not a dictionary word (English, Spanish, French; more via files),
 //   - not the same as, or a trivial variation of, the username.
 package passwdrules
@@ -13,7 +15,6 @@ import (
 	"fmt"
 	"log/slog"
 	"sync/atomic"
-	"unicode/utf8"
 )
 
 // Config configures a Validator.
@@ -21,6 +22,13 @@ type Config struct {
 	// MinLength is the minimum password length in characters (runes).
 	// 0 disables the check.
 	MinLength int
+
+	// MaxLength is the maximum password length in characters (runes).
+	// 0 disables the check. Default 64 (NIST SP 800-63B: allow at least 64).
+	// Passwords over MaxLength are not run through the pattern, dictionary
+	// and username rules (they are reported as true), which bounds the cost
+	// of Validate for very long input.
+	MaxLength int
 
 	// MinUsernameLength: usernames shorter than this are only checked for
 	// an exact (normalized) match, not as a substring of the password.
@@ -46,8 +54,8 @@ type Config struct {
 	Logger *slog.Logger
 
 	// DisabledRules lists rules to turn off, by name: RuleMinLength,
-	// RuleLetters, RuleNumbersOrSymbols, RuleAllowedChars, RuleDictionary,
-	// RuleUsername. Empty = all rules enabled.
+	// RuleMaxLength, RuleLetters, RuleNumbersOrSymbols, RuleAllowedChars,
+	// RulePattern, RuleDictionary, RuleUsername. Empty = all rules enabled.
 	//
 	// A disabled rule is not evaluated, is reported as true in Status.Rules
 	// and never appears in Status.Failed. With RuleDictionary disabled,
@@ -59,6 +67,8 @@ type Config struct {
 // NumbersRule and SymbolsRule are informational and always reported.
 var disableableRules = map[string]bool{
 	RuleMinLength:        true,
+	RuleMaxLength:        true,
+	RulePattern:          true,
 	RuleLetters:          true,
 	RuleNumbersOrSymbols: true,
 	RuleAllowedChars:     true,
@@ -70,6 +80,7 @@ var disableableRules = map[string]bool{
 func DefaultConfig() Config {
 	return Config{
 		MinLength:         8,
+		MaxLength:         64,
 		MinUsernameLength: 3,
 		LoadOptions:       DefaultLoadOptions(),
 	}
@@ -90,6 +101,10 @@ func New(cfg Config) (*Validator, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
+	if cfg.MinLength > 0 && cfg.MaxLength > 0 && cfg.MinLength > cfg.MaxLength {
+		return nil, fmt.Errorf("passwdrules: MinLength %d > MaxLength %d", cfg.MinLength, cfg.MaxLength)
+	}
+
 	disabled := make(map[string]bool, len(cfg.DisabledRules))
 	for _, name := range cfg.DisabledRules {
 		if !disableableRules[name] {
@@ -158,26 +173,32 @@ func Validate(username, password string) Status {
 // of every rule.
 func (v *Validator) Validate(username, password string) Status {
 	c := classify(password)
+	n := runeLen(password)
+	tooLong := v.cfg.MaxLength > 0 && n > v.cfg.MaxLength && !v.disabled[RuleMaxLength]
 
 	// check evaluates fn only when the rule is enabled; disabled rules pass.
 	check := func(name string, fn func() bool) bool {
 		return v.disabled[name] || fn()
 	}
+	// costly rules are skipped (reported as true) for passwords over MaxLength.
+	costly := func(name string, fn func() bool) bool {
+		return tooLong || check(name, fn)
+	}
 
 	r := Rules{
-		MinLengthRule: check(RuleMinLength, func() bool {
-			return v.cfg.MinLength <= 0 || utf8.RuneCountInString(password) >= v.cfg.MinLength
-		}),
+		MinLengthRule:        check(RuleMinLength, func() bool { return v.cfg.MinLength <= 0 || n >= v.cfg.MinLength }),
+		MaxLengthRule:        !tooLong,
 		LettersRule:          check(RuleLetters, func() bool { return c.letters }),
 		NumbersRule:          c.numbers,
 		SymbolsRule:          c.symbols,
 		NumbersOrSymbolsRule: check(RuleNumbersOrSymbols, func() bool { return c.numbers || c.symbols }),
 		AllowedCharsRule:     check(RuleAllowedChars, func() bool { return c.allAllowed }),
-		DictionaryRule: check(RuleDictionary, func() bool {
+		PatternRule:          costly(RulePattern, func() bool { return !isPatternPassword(password) }),
+		DictionaryRule: costly(RuleDictionary, func() bool {
 			_, found := v.cfg.Dictionary.Match(password)
 			return !found
 		}),
-		UsernameRule: check(RuleUsername, func() bool {
+		UsernameRule: costly(RuleUsername, func() bool {
 			return !containsUsername(password, username, v.cfg.MinUsernameLength)
 		}),
 	}
@@ -187,9 +208,11 @@ func (v *Validator) Validate(username, password string) Status {
 		ok   bool
 	}{
 		{RuleMinLength, r.MinLengthRule},
+		{RuleMaxLength, r.MaxLengthRule},
 		{RuleLetters, r.LettersRule},
 		{RuleNumbersOrSymbols, r.NumbersOrSymbolsRule},
 		{RuleAllowedChars, r.AllowedCharsRule},
+		{RulePattern, r.PatternRule},
 		{RuleDictionary, r.DictionaryRule},
 		{RuleUsername, r.UsernameRule},
 	}

@@ -3,6 +3,7 @@ package passwdrules
 import (
 	"encoding/json"
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -17,7 +18,7 @@ func TestValidate_CharRules(t *testing.T) {
 			password: "Horse7battery",
 			want: Status{
 				Valid:  true,
-				Rules:  Rules{MinLengthRule: true, LettersRule: true, NumbersRule: true, NumbersOrSymbolsRule: true, AllowedCharsRule: true, DictionaryRule: true, UsernameRule: true},
+				Rules:  Rules{MinLengthRule: true, MaxLengthRule: true, PatternRule: true, LettersRule: true, NumbersRule: true, NumbersOrSymbolsRule: true, AllowedCharsRule: true, DictionaryRule: true, UsernameRule: true},
 				Failed: []string{},
 			},
 		},
@@ -26,7 +27,7 @@ func TestValidate_CharRules(t *testing.T) {
 			password: "Horse#battery",
 			want: Status{
 				Valid:  true,
-				Rules:  Rules{MinLengthRule: true, LettersRule: true, SymbolsRule: true, NumbersOrSymbolsRule: true, AllowedCharsRule: true, DictionaryRule: true, UsernameRule: true},
+				Rules:  Rules{MinLengthRule: true, MaxLengthRule: true, PatternRule: true, LettersRule: true, SymbolsRule: true, NumbersOrSymbolsRule: true, AllowedCharsRule: true, DictionaryRule: true, UsernameRule: true},
 				Failed: []string{},
 			},
 		},
@@ -35,7 +36,7 @@ func TestValidate_CharRules(t *testing.T) {
 			password: "Horsebattery",
 			want: Status{
 				Valid:  false,
-				Rules:  Rules{MinLengthRule: true, LettersRule: true, AllowedCharsRule: true, DictionaryRule: true, UsernameRule: true},
+				Rules:  Rules{MinLengthRule: true, MaxLengthRule: true, PatternRule: true, LettersRule: true, AllowedCharsRule: true, DictionaryRule: true, UsernameRule: true},
 				Failed: []string{RuleNumbersOrSymbols},
 			},
 		},
@@ -44,8 +45,8 @@ func TestValidate_CharRules(t *testing.T) {
 			password: "12345678!",
 			want: Status{
 				Valid:  false,
-				Rules:  Rules{MinLengthRule: true, NumbersRule: true, SymbolsRule: true, NumbersOrSymbolsRule: true, AllowedCharsRule: true, DictionaryRule: true, UsernameRule: true},
-				Failed: []string{RuleLetters},
+				Rules:  Rules{MinLengthRule: true, MaxLengthRule: true, NumbersRule: true, SymbolsRule: true, NumbersOrSymbolsRule: true, AllowedCharsRule: true, DictionaryRule: true, UsernameRule: true},
+				Failed: []string{RuleLetters, RulePattern},
 			},
 		},
 		{
@@ -53,7 +54,7 @@ func TestValidate_CharRules(t *testing.T) {
 			password: "Ab1!",
 			want: Status{
 				Valid:  false,
-				Rules:  Rules{LettersRule: true, NumbersRule: true, SymbolsRule: true, NumbersOrSymbolsRule: true, AllowedCharsRule: true, DictionaryRule: true, UsernameRule: true},
+				Rules:  Rules{MaxLengthRule: true, PatternRule: true, LettersRule: true, NumbersRule: true, SymbolsRule: true, NumbersOrSymbolsRule: true, AllowedCharsRule: true, DictionaryRule: true, UsernameRule: true},
 				Failed: []string{RuleMinLength},
 			},
 		},
@@ -62,7 +63,7 @@ func TestValidate_CharRules(t *testing.T) {
 			password: "Horse 7battery",
 			want: Status{
 				Valid:  false,
-				Rules:  Rules{MinLengthRule: true, LettersRule: true, NumbersRule: true, NumbersOrSymbolsRule: true, DictionaryRule: true, UsernameRule: true},
+				Rules:  Rules{MinLengthRule: true, MaxLengthRule: true, PatternRule: true, LettersRule: true, NumbersRule: true, NumbersOrSymbolsRule: true, DictionaryRule: true, UsernameRule: true},
 				Failed: []string{RuleAllowedChars},
 			},
 		},
@@ -71,7 +72,7 @@ func TestValidate_CharRules(t *testing.T) {
 			password: "Horse7`battery",
 			want: Status{
 				Valid:  false,
-				Rules:  Rules{MinLengthRule: true, LettersRule: true, NumbersRule: true, NumbersOrSymbolsRule: true, DictionaryRule: true, UsernameRule: true},
+				Rules:  Rules{MinLengthRule: true, MaxLengthRule: true, PatternRule: true, LettersRule: true, NumbersRule: true, NumbersOrSymbolsRule: true, DictionaryRule: true, UsernameRule: true},
 				Failed: []string{RuleAllowedChars},
 			},
 		},
@@ -80,7 +81,7 @@ func TestValidate_CharRules(t *testing.T) {
 			password: "Cañón#çœur",
 			want: Status{
 				Valid:  true,
-				Rules:  Rules{MinLengthRule: true, LettersRule: true, SymbolsRule: true, NumbersOrSymbolsRule: true, AllowedCharsRule: true, DictionaryRule: true, UsernameRule: true},
+				Rules:  Rules{MinLengthRule: true, MaxLengthRule: true, PatternRule: true, LettersRule: true, SymbolsRule: true, NumbersOrSymbolsRule: true, AllowedCharsRule: true, DictionaryRule: true, UsernameRule: true},
 				Failed: []string{},
 			},
 		},
@@ -242,10 +243,11 @@ type countingDict struct{ calls *int }
 func (d countingDict) Match(string) (string, bool) { *d.calls++; return "x", true }
 
 func TestDisabledRules(t *testing.T) {
-	all := []string{RuleMinLength, RuleLetters, RuleNumbersOrSymbols, RuleAllowedChars, RuleDictionary, RuleUsername}
+	// RuleMaxLength is covered by TestMaxLength (it changes which rules run).
+	all := []string{RuleMinLength, RuleLetters, RuleNumbersOrSymbols, RuleAllowedChars, RulePattern, RuleDictionary, RuleUsername}
 	const user = "fred"
-	// Together these fail every required rule when all are enabled.
-	passwords := []string{"fred é", " "}
+	// Together these fail every rule in all when all are enabled.
+	passwords := []string{"fred é", " ", "aaaa"}
 
 	newV := func(t *testing.T, calls *int, disabled ...string) *Validator {
 		t.Helper()
@@ -296,7 +298,7 @@ func TestDisabledRules(t *testing.T) {
 	}
 
 	// All disabled: always valid; informational rules still reported.
-	v := newV(t, &calls, all...)
+	v := newV(t, &calls, append(all, RuleMaxLength)...)
 	s := v.Validate(user, "!")
 	if !s.Valid || len(s.Failed) != 0 || !s.Rules.SymbolsRule || s.Rules.NumbersRule {
 		t.Errorf("all disabled: %+v", s)
@@ -308,5 +310,58 @@ func TestDisabledRules_Invalid(t *testing.T) {
 		if _, err := New(Config{DisabledRules: []string{name}}); err == nil {
 			t.Errorf("%q: expected error", name)
 		}
+	}
+}
+
+func TestMaxLength(t *testing.T) {
+	calls := 0
+	cfg := Config{MinLength: 8, MaxLength: 16, MinUsernameLength: 3, Dictionary: countingDict{&calls}}
+	v, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const user = "aaaa"
+	long := strings.Repeat("a", 20) + "1!" // 22 chars: pattern, dictionary, username would fail
+	s := v.Validate(user, long)
+	if s.Rules.MaxLengthRule || !reflect.DeepEqual(s.Failed, []string{RuleMaxLength}) {
+		t.Errorf("too long: %+v", s)
+	}
+	if calls != 0 {
+		t.Errorf("costly rules must be skipped over MaxLength, dictionary called %d times", calls)
+	}
+
+	// Exactly MaxLength: costly rules run.
+	s = v.Validate("user", "Gq7#Lm2!pQx9zR4w")
+	if !s.Rules.MaxLengthRule || calls != 1 {
+		t.Errorf("at MaxLength: %+v calls=%d", s, calls)
+	}
+
+	// Counted in characters, not bytes.
+	if s := v.Validate("user", strings.Repeat("é", 16)); !s.Rules.MaxLengthRule {
+		t.Error("16 runes must pass MaxLength 16")
+	}
+
+	// Disabled: long passwords go through all rules.
+	cfg.DisabledRules = []string{RuleMaxLength}
+	v, err = New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s = v.Validate(user, long)
+	want := []string{RulePattern, RuleDictionary, RuleUsername}
+	if !s.Rules.MaxLengthRule || !reflect.DeepEqual(s.Failed, want) {
+		t.Errorf("max length disabled: Failed = %v, want %v", s.Failed, want)
+	}
+
+	// MaxLength 0: no limit.
+	v, _ = New(Config{MinLength: 8})
+	if !v.Validate("user", strings.Repeat("Gq7#", 100)).Rules.MaxLengthRule {
+		t.Error("MaxLength 0 must disable the check")
+	}
+
+	// MinLength > MaxLength is a config error.
+	if _, err := New(Config{MinLength: 20, MaxLength: 10}); err == nil {
+		t.Error("expected error for MinLength > MaxLength")
 	}
 }
